@@ -3,10 +3,12 @@ const URL_=process.env.UPSTASH_REDIS_REST_URL,KEY=process.env.UPSTASH_REDIS_REST
 if(!URL_||!KEY){console.error('حط UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN');process.exit(1)}
 async function redis(...cmd){
  const r=await fetch(URL_,{method:'POST',headers:{Authorization:'Bearer '+KEY},body:JSON.stringify(cmd)});
- if(!r.ok)throw new Error('مشكلة بقاعدة البيانات '+r.status+' '+await r.text());return(await r.json()).result}
+ if(!r.ok)throw new Error('مشكلة بقاعدة البيانات');return(await r.json()).result}
 let db,queue=Promise.resolve();
 const save=()=>queue=queue.catch(()=>{}).then(()=>redis('SET','khulafa',JSON.stringify(db)));
-const getAdmins=async()=>JSON.parse(await redis('GET','admins')||'[]');
+const envClean=x=>String(x??'').replace(/[\u200e\u200f\u061c]/g,'').replace(/[٠-٩]/g,d=>d.charCodeAt()-1632).trim();
+const envAdmin=()=>{const name=envClean(process.env.ADMIN_NAME),password=envClean(process.env.ADMIN_PASSWORD);return name&&password?[{name,password}]:[]};
+const getAdmins=async()=>[...envAdmin(),...JSON.parse(await redis('GET','admins')||'[]')];
 const sessions=new Map(),fails=new Map();
 const hash=(p,s)=>crypto.scryptSync(p,s,32).toString('hex');
 const id=()=>crypto.randomBytes(8).toString('hex');
