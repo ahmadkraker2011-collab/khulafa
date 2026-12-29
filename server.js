@@ -42,9 +42,13 @@ const server=http.createServer((req,res)=>{
   const b=raw?JSON.parse(raw):{},route=req.url.slice(5);
   const sid=(req.headers.cookie||'').match(/sid=(\w+)/)?.[1],s=sessions.get(sid);
   if(route==='login'){
+   const clean=x=>String(x??'').replace(/[\u200e\u200f\u061c]/g,'').replace(/[٠-٩]/g,d=>d.charCodeAt()-1632).trim();
+   b.name=clean(b.name);b.password=clean(b.password);
+   const list=await getAdmins();
+   if(!list.length)fail('الموقع مربوط بقاعدة ما فيها آدمن، تأكد من رابط وتوكن Upstash');
    const ip=req.socket.remoteAddress+b.name,f=fails.get(ip)||{n:0,t:0};
    if(f.n>=5&&Date.now()-f.t<60000)fail('محاولات كثيرة، انتظر دقيقة');
-   let ses=(await getAdmins()).find(a=>a.name===b.name&&a.password===b.password)&&{admin:true,name:b.name};
+   let ses=list.find(a=>a.name.toLowerCase()===b.name.toLowerCase()&&a.password===b.password)&&{admin:true,name:b.name};
    const u=db.users.find(u=>u.name===b.name);
    if(!ses&&u&&hash(String(b.password),u.salt)===u.hash)ses={id:u.id};
    if(!ses){fails.set(ip,{n:f.n+1,t:Date.now()});fail('الاسم أو كلمة المرور غلط')}
