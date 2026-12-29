@@ -1,0 +1,67 @@
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const URL_=process.env.SUPABASE_URL,KEY=process.env.SUPABASE_KEY;
+if(!URL_||!KEY){console.error('حط SUPABASE_URL و SUPABASE_KEY');process.exit(1)}
+async function sb(q,opt={}){
+ const headers={apikey:KEY,'Content-Type':'application/json',...(KEY.startsWith('eyJ')?{Authorization:'Bearer '+KEY}:{})};
+ const r=await fetch(URL_+'/rest/v1/'+q,{...opt,headers});if(!r.ok)throw new Error('مشكلة بقاعدة البيانات');
+ return opt.method?null:r.json()}
+let db,queue=Promise.resolve();
+const save=()=>queue=queue.catch(()=>{}).then(()=>sb('store?id=eq.1',{method:'PATCH',body:JSON.stringify({data:db})}));
+const getAdmins=()=>sb('admins?select=name,password');
+const sessions=new Map(),fails=new Map();
+const hash=(p,s)=>crypto.scryptSync(p,s,32).toString('hex');
+const id=()=>crypto.randomBytes(8).toString('hex');
+const fail=m=>{throw new Error(m)};
+function state(t,u){const m=db.marks[t.id+':'+u.id]||{};
+ if(m.paid)return'paid';if(m.confirmed)return'confirmed';if(m.done)return'pending';
+ return Date.now()>t.due?'owed':'open'}
+const tasksFor=u=>db.tasks.filter(t=>t.due>u.created).map(t=>({...t,state:state(t,u)})).sort((a,b)=>a.due-b.due);
+function view(s){
+ if(s.admin)return{admin:true,name:s.name,tasks:db.tasks,members:db.users.map(u=>({id:u.id,name:u.name,tasks:tasksFor(u)}))};
+ const u=db.users.find(u=>u.id===s.id);return u&&{admin:false,name:u.name,tasks:tasksFor(u)}}
+const actions={
+ async addMember(b){const name=String(b.name||'').trim(),pw=String(b.password||'');
+  if(!name||pw.length<6)fail('اكتب الاسم، وكلمة مرور 6 أحرف على الأقل');
+  if([...await getAdmins(),...db.users].some(u=>u.name===name))fail('هذا الاسم مستخدم مسبقاً');
+  const salt=id();db.users.push({id:id(),name,salt,hash:hash(pw,salt),created:Date.now()})},
+ delMember(b){db.users=db.users.filter(u=>u.id!==b.id);for(const[k,s]of sessions)if(s.id===b.id)sessions.delete(k)},
+ addTask(b){const title=String(b.title||'').trim(),value=Number(b.value),due=Number(b.due);
+  if(!title||!(value>=0)||!(due>Date.now()))fail('اكتب الوظيفة والقيمة وموعد بالمستقبل');
+  db.tasks.push({id:id(),title,value,due})},
+ delTask(b){db.tasks=db.tasks.filter(t=>t.id!==b.id)},
+ mark(b){const t=db.tasks.find(t=>t.id===b.task),u=db.users.find(u=>u.id===b.user);if(!t||!u)fail('غير موجود');
+  const k=t.id+':'+u.id;
+  if(b.what==='reject')delete db.marks[k];
+  else if(b.what==='confirm')db.marks[k]={...db.marks[k],confirmed:true};
+  else if(b.what==='paid')db.marks[k]={...db.marks[k],paid:true}}
+};
+const server=http.createServer((req,res)=>{
+ const send=(c,o,h={})=>{res.writeHead(c,{'Content-Type':'application/json',...h});res.end(JSON.stringify(o))};
+ if(!req.url.startsWith('/api/')){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(__dirname,'index.html')))}
+ let raw='';req.on('data',c=>{raw+=c;if(raw.length>1e4)req.destroy()});
+ req.on('end',async()=>{try{
+  const b=raw?JSON.parse(raw):{},route=req.url.slice(5);
+  const sid=(req.headers.cookie||'').match(/sid=(\w+)/)?.[1],s=sessions.get(sid);
+  if(route==='login'){
+   const ip=req.socket.remoteAddress+b.name,f=fails.get(ip)||{n:0,t:0};
+   if(f.n>=5&&Date.now()-f.t<60000)fail('محاولات كثيرة، انتظر دقيقة');
+   let ses=(await getAdmins()).find(a=>a.name===b.name&&a.password===b.password)&&{admin:true,name:b.name};
+   const u=db.users.find(u=>u.name===b.name);
+   if(!ses&&u&&hash(String(b.password),u.salt)===u.hash)ses={id:u.id};
+   if(!ses){fails.set(ip,{n:f.n+1,t:Date.now()});fail('الاسم أو كلمة المرور غلط')}
+   fails.delete(ip);const n=id()+id();sessions.set(n,ses);
+   return send(200,view(ses),{'Set-Cookie':`sid=${n}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`})}
+  if(!s)return send(401,{error:'سجّل الدخول'});
+  if(route==='logout'){sessions.delete(sid);return send(200,{})}
+  if(route==='done'&&!s.admin){
+   const t=db.tasks.find(t=>t.id===b.task),u=db.users.find(u=>u.id===s.id);
+   if(!t||state(t,u)!=='open')fail('خلص وقت هذه الوظيفة');
+   db.marks[t.id+':'+u.id]={done:Date.now()};await save()}
+  else if(route!=='data'){if(!s.admin||!Object.hasOwn(actions,route))fail('ليس لديك صلاحية');await actions[route](b);await save()}
+  send(200,view(s));
+ }catch(e){send(400,{error:e.message})}});
+});
+(async()=>{const rows=await sb('store?id=eq.1&select=data');
+ if(!rows.length)throw new Error('شغّل أوامر SQL أولاً');
+ db={users:[],tasks:[],marks:{},...rows[0].data};
+ server.listen(process.env.PORT||3000,()=>console.log('http://localhost:'+(process.env.PORT||3000)))})().catch(e=>{console.error(e.message);process.exit(1)});
