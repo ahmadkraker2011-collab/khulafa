@@ -3,7 +3,7 @@ const URL_=process.env.UPSTASH_REDIS_REST_URL,KEY=process.env.UPSTASH_REDIS_REST
 if(!URL_||!KEY){console.error('حط UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN');process.exit(1)}
 async function redis(...cmd){
  const r=await fetch(URL_,{method:'POST',headers:{Authorization:'Bearer '+KEY},body:JSON.stringify(cmd)});
- if(!r.ok)throw new Error('مشكلة بقاعدة البيانات');return(await r.json()).result}
+ if(!r.ok)throw new Error('مشكلة بقاعدة البيانات '+r.status+' '+await r.text());return(await r.json()).result}
 let db,queue=Promise.resolve();
 const save=()=>queue=queue.catch(()=>{}).then(()=>redis('SET','khulafa',JSON.stringify(db)));
 const getAdmins=async()=>JSON.parse(await redis('GET','admins')||'[]');
