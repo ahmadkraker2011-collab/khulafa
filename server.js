@@ -1,13 +1,12 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
-const URL_=process.env.SUPABASE_URL,KEY=process.env.SUPABASE_KEY;
-if(!URL_||!KEY){console.error('حط SUPABASE_URL و SUPABASE_KEY');process.exit(1)}
-async function sb(q,opt={}){
- const headers={apikey:KEY,'Content-Type':'application/json',...(KEY.startsWith('eyJ')?{Authorization:'Bearer '+KEY}:{})};
- const r=await fetch(URL_+'/rest/v1/'+q,{...opt,headers});if(!r.ok)throw new Error('مشكلة بقاعدة البيانات');
- return opt.method?null:r.json()}
+const URL_=process.env.UPSTASH_REDIS_REST_URL,KEY=process.env.UPSTASH_REDIS_REST_TOKEN;
+if(!URL_||!KEY){console.error('حط UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN');process.exit(1)}
+async function redis(...cmd){
+ const r=await fetch(URL_,{method:'POST',headers:{Authorization:'Bearer '+KEY},body:JSON.stringify(cmd)});
+ if(!r.ok)throw new Error('مشكلة بقاعدة البيانات');return(await r.json()).result}
 let db,queue=Promise.resolve();
-const save=()=>queue=queue.catch(()=>{}).then(()=>sb('store?id=eq.1',{method:'PATCH',body:JSON.stringify({data:db})}));
-const getAdmins=()=>sb('admins?select=name,password');
+const save=()=>queue=queue.catch(()=>{}).then(()=>redis('SET','khulafa',JSON.stringify(db)));
+const getAdmins=async()=>JSON.parse(await redis('GET','admins')||'[]');
 const sessions=new Map(),fails=new Map();
 const hash=(p,s)=>crypto.scryptSync(p,s,32).toString('hex');
 const id=()=>crypto.randomBytes(8).toString('hex');
@@ -61,7 +60,5 @@ const server=http.createServer((req,res)=>{
   send(200,view(s));
  }catch(e){send(400,{error:e.message})}});
 });
-(async()=>{const rows=await sb('store?id=eq.1&select=data');
- if(!rows.length)throw new Error('شغّل أوامر SQL أولاً');
- db={users:[],tasks:[],marks:{},...rows[0].data};
+(async()=>{db=JSON.parse(await redis('GET','khulafa')||'{"users":[],"tasks":[],"marks":{}}');
  server.listen(process.env.PORT||3000,()=>console.log('http://localhost:'+(process.env.PORT||3000)))})().catch(e=>{console.error(e.message);process.exit(1)});
